@@ -3,8 +3,44 @@ import { DataTable } from '../shared/components/DataTable';
 import { ModalDrawer } from '../shared/components/ModalDrawer';
 import { StatusBadge } from '../shared/components/StatusBadge';
 import { templatesApi } from '../core/services/api';
-import { Plus, ArrowUpRight, Trash2 } from 'lucide-react';
+import { Plus, ArrowUpRight, Trash2, Layers } from 'lucide-react';
 import { useToast } from '../core/context/ToastContext';
+
+const RESPONSE_TYPE_LABELS = {
+  CONFORM_NON_CONFORM: 'Conforme / Não Conforme',
+  CONFORMITY: 'Conforme / Não Conforme',
+  BOOLEAN: 'Sim / Não (Booleano)',
+  SINGLE_CHOICE: 'Seleção Única (Bom / Regular / Ruim)',
+  NUMBER: 'Medição Numérica',
+  TEXT_SHORT: 'Texto / Observação',
+  PHOTO: 'Captura de Foto Obrigatória',
+};
+
+const createInitialSection = () => ({
+  title: 'Inspeção Visual e Segurança',
+  description: 'Verificações iniciais obrigatórias do ativo',
+  orderIndex: 0,
+  items: [
+    {
+      text: 'Equipamento limpo e desobstruído?',
+      responseType: 'CONFORM_NON_CONFORM',
+      required: true,
+      observationRequiredOnFailure: true,
+      evidenceRequiredOnFailure: false,
+      optionsJson: '[]',
+      orderIndex: 0,
+    },
+    {
+      text: 'Presença de ruídos, vazamentos ou vibrações anormais?',
+      responseType: 'CONFORM_NON_CONFORM',
+      required: true,
+      observationRequiredOnFailure: true,
+      evidenceRequiredOnFailure: true,
+      optionsJson: '[]',
+      orderIndex: 1,
+    },
+  ],
+});
 
 export const TemplatesPage = () => {
   const toast = useToast();
@@ -17,17 +53,9 @@ export const TemplatesPage = () => {
   // New Template Form State
   const [formData, setFormData] = useState({
     title: '',
+    category: 'Mecânica / Hidráulica',
     description: '',
-    sections: [
-      {
-        title: 'Inspeção Visual e Segurança',
-        orderIndex: 0,
-        items: [
-          { text: 'Equipamento limpo e desobstruído?', responseType: 'CONFORM_NON_CONFORM', required: true, orderIndex: 0 },
-          { text: 'Presença de ruídos ou vibrações anormais?', responseType: 'CONFORM_NON_CONFORM', required: true, orderIndex: 1 },
-        ],
-      },
-    ],
+    sections: [createInitialSection()],
   });
 
   const loadTemplates = async () => {
@@ -57,73 +85,132 @@ export const TemplatesPage = () => {
     }
   };
 
-  const handleAddItem = () => {
-    setFormData((prev) => {
-      const sec = prev.sections[0];
-      const nextItems = [
-        ...sec.items,
+  const handleAddSection = () => {
+    setFormData((prev) => ({
+      ...prev,
+      sections: [
+        ...prev.sections,
         {
-          text: '',
-          responseType: 'CONFORM_NON_CONFORM',
-          required: true,
-          orderIndex: sec.items.length,
+          title: `Seção Técnica ${prev.sections.length + 1}`,
+          description: '',
+          orderIndex: prev.sections.length,
+          items: [
+            {
+              text: '',
+              responseType: 'CONFORM_NON_CONFORM',
+              required: true,
+              observationRequiredOnFailure: true,
+              evidenceRequiredOnFailure: false,
+              optionsJson: '[]',
+              orderIndex: 0,
+            },
+          ],
         },
-      ];
+      ],
+    }));
+  };
+
+  const handleRemoveSection = (secIdx) => {
+    setFormData((prev) => {
+      if (prev.sections.length <= 1) return prev;
       return {
         ...prev,
-        sections: [{ ...sec, items: nextItems }],
+        sections: prev.sections
+          .filter((_, idx) => idx !== secIdx)
+          .map((sec, idx) => ({ ...sec, orderIndex: idx })),
       };
     });
   };
 
-  const handleRemoveItem = (idx) => {
-    setFormData((prev) => {
-      const sec = prev.sections[0];
-      if (sec.items.length <= 1) return prev;
-      const nextItems = sec.items
-        .filter((_, i) => i !== idx)
-        .map((it, i) => ({ ...it, orderIndex: i }));
-      return {
-        ...prev,
-        sections: [{ ...sec, items: nextItems }],
-      };
-    });
+  const handleSectionTitleChange = (secIdx, val) => {
+    setFormData((prev) => ({
+      ...prev,
+      sections: prev.sections.map((sec, idx) => (idx === secIdx ? { ...sec, title: val } : sec)),
+    }));
   };
 
-  const handleItemTextChange = (idx, val) => {
-    setFormData((prev) => {
-      const sec = prev.sections[0];
-      const nextItems = sec.items.map((it, i) => (i === idx ? { ...it, text: val } : it));
-      return {
-        ...prev,
-        sections: [{ ...sec, items: nextItems }],
-      };
-    });
+  const handleAddItem = (secIdx) => {
+    setFormData((prev) => ({
+      ...prev,
+      sections: prev.sections.map((sec, idx) => {
+        if (idx !== secIdx) return sec;
+        return {
+          ...sec,
+          items: [
+            ...sec.items,
+            {
+              text: '',
+              responseType: 'CONFORM_NON_CONFORM',
+              required: true,
+              observationRequiredOnFailure: true,
+              evidenceRequiredOnFailure: false,
+              optionsJson: '[]',
+              orderIndex: sec.items.length,
+            },
+          ],
+        };
+      }),
+    }));
+  };
+
+  const handleRemoveItem = (secIdx, itemIdx) => {
+    setFormData((prev) => ({
+      ...prev,
+      sections: prev.sections.map((sec, idx) => {
+        if (idx !== secIdx || sec.items.length <= 1) return sec;
+        return {
+          ...sec,
+          items: sec.items
+            .filter((_, i) => i !== itemIdx)
+            .map((it, i) => ({ ...it, orderIndex: i })),
+        };
+      }),
+    }));
+  };
+
+  const handleItemFieldChange = (secIdx, itemIdx, field, val) => {
+    setFormData((prev) => ({
+      ...prev,
+      sections: prev.sections.map((sec, sIdx) => {
+        if (sIdx !== secIdx) return sec;
+        return {
+          ...sec,
+          items: sec.items.map((it, iIdx) => {
+            if (iIdx !== itemIdx) return it;
+            const updated = { ...it, [field]: val };
+            if (field === 'responseType' && val === 'SINGLE_CHOICE' && (!it.optionsJson || it.optionsJson === '[]')) {
+              updated.optionsJson = '["Bom","Regular","Ruim","N/A"]';
+            }
+            return updated;
+          }),
+        };
+      }),
+    }));
   };
 
   const handleCreateTemplate = async (e) => {
     e.preventDefault();
+    const hasEmptyItems = formData.sections.some(
+      (sec) => !sec.title.trim() || sec.items.length === 0 || sec.items.some((it) => !it.text.trim() || !it.responseType)
+    );
+    if (hasEmptyItems) {
+      toast.error('Preencha o título de todas as seções e o texto/tipo de todos os itens antes de salvar (RN-015 / RN-016).');
+      return;
+    }
+
     try {
       const created = await templatesApi.create(formData);
       setTemplates((prev) => [created, ...prev]);
       setIsNewDrawerOpen(false);
       setFormData({
         title: '',
+        category: 'Mecânica / Hidráulica',
         description: '',
-        sections: [
-          {
-            title: 'Inspeção Visual e Segurança',
-            orderIndex: 0,
-            items: [
-              { text: 'Equipamento limpo e desobstruído?', responseType: 'CONFORM_NON_CONFORM', required: true, orderIndex: 0 },
-              { text: 'Presença de ruídos ou vibrações anormais?', responseType: 'CONFORM_NON_CONFORM', required: true, orderIndex: 1 },
-            ],
-          },
-        ],
+        sections: [createInitialSection()],
       });
-      toast.success('Modelo de checklist criado com sucesso!');
+      toast.success('Modelo de checklist criado e versão v1.0 publicada com sucesso!');
     } catch (err) {
-      toast.error('Erro ao criar modelo: ' + (err.message || 'Verifique os dados'));
+      toast.error('Erro ao criar modelo: ' + (err?.response?.data?.message || err.message || 'Verifique os dados'));
     }
   };
 
@@ -136,11 +223,11 @@ export const TemplatesPage = () => {
         title: selectedTemplate?.title,
         description: 'Revisão periódica de conformidade operacional',
       });
-      toast.success('Nova versão publicada com sucesso!');
+      toast.success('Nova versão imutável publicada com sucesso!');
       loadTemplates();
       setSelectedTemplate(null);
     } catch (err) {
-      toast.error('Erro ao publicar versão: ' + err.message);
+      toast.error('Erro ao publicar versão: ' + (err?.response?.data?.message || err.message));
     }
   };
 
@@ -153,6 +240,15 @@ export const TemplatesPage = () => {
           <strong style={{ color: '#1d2736', display: 'block' }}>{val}</strong>
           <small style={{ color: '#627087' }}>{row.description}</small>
         </div>
+      ),
+    },
+    {
+      header: 'Itens',
+      key: 'itemsCount',
+      render: (val, row) => (
+        <span style={{ color: '#586779', fontSize: '0.85rem', fontWeight: 500 }}>
+          {row.sectionsCount || 1} seç. • {val || 0} itens
+        </span>
       ),
     },
     {
@@ -210,6 +306,7 @@ export const TemplatesPage = () => {
       </div>
 
       <DataTable
+        loading={loading}
         title="Checklists Cadastrados"
         columns={columns}
         data={templates}
@@ -242,7 +339,7 @@ export const TemplatesPage = () => {
             {/* Checklist items breakdown */}
             <div>
               <h4 style={{ margin: '0 0 0.75rem 0', color: '#586779', fontSize: '0.95rem' }}>
-                Itens do Checklist
+                Seções e Itens do Checklist
               </h4>
 
               {activeVersionDetails?.sections && activeVersionDetails.sections.length > 0 ? (
@@ -252,10 +349,18 @@ export const TemplatesPage = () => {
                       <strong style={{ color: '#2d7df1', fontSize: '0.85rem', display: 'block', marginBottom: '0.5rem' }}>
                         {(section.orderIndex ?? sIdx) + 1}. {section.title}
                       </strong>
-                      <ul style={{ margin: 0, paddingLeft: '1.2rem', color: '#586779', fontSize: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                      <ul style={{ margin: 0, paddingLeft: '1.2rem', color: '#586779', fontSize: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                         {section.items?.map((item, iIdx) => (
                           <li key={item.id || iIdx}>
-                            {item.text || item.title || item.prompt} {item.required && <span style={{ color: '#d94b4b' }}>*</span>}
+                            <span style={{ color: '#1d2736', fontWeight: 500 }}>
+                              {item.text || item.title || item.prompt}
+                            </span>
+                            {item.required && <span style={{ color: '#d94b4b', fontWeight: 700 }}> *</span>}
+                            <div style={{ fontSize: '0.72rem', color: '#627087', marginTop: '0.15rem' }}>
+                              Tipo: {RESPONSE_TYPE_LABELS[item.responseType] || item.responseType}
+                              {item.observationRequiredOnFailure ? ' • Obs. obrigatória se NC' : ''}
+                              {item.evidenceRequiredOnFailure ? ' • Foto obrigatória se NC' : ''}
+                            </div>
                           </li>
                         ))}
                       </ul>
@@ -300,9 +405,9 @@ export const TemplatesPage = () => {
       <ModalDrawer
         isOpen={isNewDrawerOpen}
         onClose={() => setIsNewDrawerOpen(false)}
-        title="Novo Modelo de Checklist"
+        title="Construtor de Modelo de Checklist"
       >
-        <form onSubmit={handleCreateTemplate} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        <form onSubmit={handleCreateTemplate} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           <div>
             <label style={{ display: 'block', fontSize: '0.875rem', color: '#586779', marginBottom: '0.35rem' }}>
               Título do Modelo *
@@ -326,10 +431,30 @@ export const TemplatesPage = () => {
 
           <div>
             <label style={{ display: 'block', fontSize: '0.875rem', color: '#586779', marginBottom: '0.35rem' }}>
+              Categoria Operacional
+            </label>
+            <input
+              type="text"
+              value={formData.category}
+              onChange={(e) => setFormData((prev) => ({ ...prev, category: e.target.value }))}
+              placeholder="Ex: Mecânica, Elétrica, Segurança NR-12"
+              style={{
+                width: '100%',
+                padding: '0.625rem',
+                backgroundColor: '#f7f9fc',
+                border: '1px solid #dfe7f1',
+                borderRadius: '6px',
+                color: '#1d2736',
+              }}
+            />
+          </div>
+
+          <div>
+            <label style={{ display: 'block', fontSize: '0.875rem', color: '#586779', marginBottom: '0.35rem' }}>
               Descrição Operacional *
             </label>
             <textarea
-              rows={3}
+              rows={2}
               required
               value={formData.description}
               onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
@@ -345,61 +470,166 @@ export const TemplatesPage = () => {
             />
           </div>
 
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-              <label style={{ fontSize: '0.875rem', color: '#586779', fontWeight: 500 }}>
-                Perguntas do Checklist ({formData.sections[0].items.length})
-              </label>
-              <button
-                type="button"
-                onClick={handleAddItem}
-                className="toolbar-button"
-                style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
-              >
-                + Adicionar Item
-              </button>
-            </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.25rem' }}>
+            <label style={{ fontSize: '0.875rem', color: '#1d2736', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+              <Layers size={16} color="#2d7df1" />
+              Seções do Checklist ({formData.sections.length})
+            </label>
+            <button
+              type="button"
+              onClick={handleAddSection}
+              className="toolbar-button"
+              style={{ padding: '0.25rem 0.65rem', fontSize: '0.75rem' }}
+            >
+              + Nova Seção
+            </button>
+          </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              {formData.sections[0].items.map((item, idx) => (
-                <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+            {formData.sections.map((section, secIdx) => (
+              <div
+                key={secIdx}
+                style={{
+                  backgroundColor: '#f7f9fc',
+                  border: '1px solid #dfe7f1',
+                  borderRadius: '8px',
+                  padding: '0.85rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.65rem',
+                }}
+              >
+                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                   <input
                     type="text"
                     required
-                    value={item.text}
-                    onChange={(e) => handleItemTextChange(idx, e.target.value)}
-                    placeholder={`Pergunta #${idx + 1}`}
+                    value={section.title}
+                    onChange={(e) => handleSectionTitleChange(secIdx, e.target.value)}
+                    placeholder={`Título da Seção #${secIdx + 1}`}
                     style={{
                       flex: 1,
-                      padding: '0.5rem 0.625rem',
-                      backgroundColor: '#f7f9fc',
-                      border: '1px solid #dfe7f1',
+                      padding: '0.45rem 0.6rem',
+                      backgroundColor: '#ffffff',
+                      border: '1px solid #cbd5e1',
                       borderRadius: '6px',
-                      color: '#1d2736',
+                      color: '#0d3f85',
+                      fontWeight: 600,
                       fontSize: '0.85rem',
                     }}
                   />
-                  {formData.sections[0].items.length > 1 && (
+                  {formData.sections.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => handleRemoveItem(idx)}
-                      style={{
-                        background: 'transparent',
-                        border: 'none',
-                        color: '#d94b4b',
-                        cursor: 'pointer',
-                        padding: '0.25rem',
-                      }}
+                      onClick={() => handleRemoveSection(secIdx)}
+                      title="Remover seção"
+                      style={{ background: 'transparent', border: 'none', color: '#d94b4b', cursor: 'pointer', padding: '0.25rem' }}
                     >
                       <Trash2 size={16} />
                     </button>
                   )}
                 </div>
-              ))}
-            </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                  {section.items.map((item, itemIdx) => (
+                    <div
+                      key={itemIdx}
+                      style={{
+                        backgroundColor: '#ffffff',
+                        border: '1px solid #e2e8f0',
+                        borderRadius: '6px',
+                        padding: '0.6rem',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.45rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                        <input
+                          type="text"
+                          required
+                          value={item.text}
+                          onChange={(e) => handleItemFieldChange(secIdx, itemIdx, 'text', e.target.value)}
+                          placeholder={`Pergunta #${itemIdx + 1}`}
+                          style={{
+                            flex: 1,
+                            padding: '0.45rem 0.55rem',
+                            backgroundColor: '#f7f9fc',
+                            border: '1px solid #dfe7f1',
+                            borderRadius: '5px',
+                            color: '#1d2736',
+                            fontSize: '0.83rem',
+                          }}
+                        />
+                        {section.items.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveItem(secIdx, itemIdx)}
+                            title="Remover item"
+                            style={{ background: 'transparent', border: 'none', color: '#d94b4b', cursor: 'pointer', padding: '0.2rem' }}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <select
+                          value={item.responseType}
+                          onChange={(e) => handleItemFieldChange(secIdx, itemIdx, 'responseType', e.target.value)}
+                          style={{
+                            flex: 1,
+                            minWidth: '160px',
+                            padding: '0.35rem 0.5rem',
+                            backgroundColor: '#f7f9fc',
+                            border: '1px solid #dfe7f1',
+                            borderRadius: '5px',
+                            color: '#1d2736',
+                            fontSize: '0.78rem',
+                          }}
+                        >
+                          <option value="CONFORM_NON_CONFORM">Conforme / Não Conforme</option>
+                          <option value="BOOLEAN">Sim / Não (Booleano)</option>
+                          <option value="SINGLE_CHOICE">Seleção Única</option>
+                          <option value="NUMBER">Medição Numérica</option>
+                          <option value="TEXT_SHORT">Texto / Observação</option>
+                          <option value="PHOTO">Foto Obrigatória</option>
+                        </select>
+
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', color: '#586779', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(item.required)}
+                            onChange={(e) => handleItemFieldChange(secIdx, itemIdx, 'required', e.target.checked)}
+                          />
+                          Obrigatório
+                        </label>
+
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', color: '#586779', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(item.evidenceRequiredOnFailure)}
+                            onChange={(e) => handleItemFieldChange(secIdx, itemIdx, 'evidenceRequiredOnFailure', e.target.checked)}
+                          />
+                          Foto se NC
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleAddItem(secIdx)}
+                  className="toolbar-button"
+                  style={{ alignSelf: 'flex-start', padding: '0.25rem 0.65rem', fontSize: '0.75rem' }}
+                >
+                  + Adicionar Item nesta Seção
+                </button>
+              </div>
+            ))}
           </div>
 
-          <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1rem' }}>
+          <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.75rem' }}>
             <button
               type="button"
               onClick={() => setIsNewDrawerOpen(false)}
@@ -428,7 +658,7 @@ export const TemplatesPage = () => {
                 cursor: 'pointer',
               }}
             >
-              Salvar Modelo
+              Salvar e Publicar Modelo
             </button>
           </div>
         </form>

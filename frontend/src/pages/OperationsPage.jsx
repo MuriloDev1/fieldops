@@ -31,6 +31,8 @@ export const OperationsPage = () => {
   const [selectedInspection, setSelectedInspection] = useState(null);
   const [checklistAnswers, setChecklistAnswers] = useState({});
   const [reviewReason, setReviewReason] = useState('');
+  const [cancelReason, setCancelReason] = useState('');
+  const [showCancelBox, setShowCancelBox] = useState(false);
   const [isReviewing, setIsReviewing] = useState(false);
 
   // Form State
@@ -75,6 +77,10 @@ export const OperationsPage = () => {
       if (Array.isArray(usrRes)) {
         const techs = usrRes.filter((u) => u.role === 'TECHNICIAN' || u.role === 'SUPERVISOR');
         setTechnicians(techs.length > 0 ? techs : usrRes);
+        const defaultTech = usrRes.find((u) => u.role === 'TECHNICIAN') || techs[0];
+        if (!formData.technicianId && defaultTech) {
+          setFormData((prev) => ({ ...prev, technicianId: defaultTech.id }));
+        }
       }
     } catch (err) {
       console.error('Erro ao carregar operações do banco:', err);
@@ -98,16 +104,24 @@ export const OperationsPage = () => {
   const handleOpenInspection = async (row) => {
     setSelectedInspection(row);
     setReviewReason('');
+    setCancelReason('');
+    setShowCancelBox(false);
     try {
       const detail = await inspectionsApi.getById(row.id);
       if (detail) {
         setSelectedInspection(detail);
         const initialAnswers = {};
+        const respMap = {};
+        (detail.responses || []).forEach((r) => {
+          respMap[r.inspectionItemId] = r;
+        });
         (detail.items || []).forEach((item) => {
+          const existingResp = respMap[item.id];
+          const isNonConforming = existingResp?.conformity === 'NON_CONFORMING' || existingResp?.valueBoolean === false;
           initialAnswers[item.id] = {
-            compliant: item.compliant !== null && item.compliant !== undefined ? item.compliant : true,
-            observation: item.observation || '',
-            answerJson: item.answerJson || 'CONFORM',
+            compliant: !isNonConforming,
+            observation: existingResp?.observation || item.observation || '',
+            answerJson: isNonConforming ? 'NON_CONFORM' : 'CONFORM',
           };
         });
         setChecklistAnswers(initialAnswers);
@@ -168,6 +182,14 @@ export const OperationsPage = () => {
     try {
       setIsReviewing(true);
       const items = selectedInspection?.items || [];
+      for (const item of items) {
+        const ans = checklistAnswers[item.id] || { compliant: true, observation: '' };
+        if (!ans.compliant && (!ans.observation || !ans.observation.trim())) {
+          toast.error(`O item "${item.itemTitle || item.title || item.prompt}" foi marcado como Não Conforme e exige observação técnica (RN-038).`);
+          setIsReviewing(false);
+          return;
+        }
+      }
       const answersPayload = items.map((item) => {
         const ans = checklistAnswers[item.id] || { compliant: true, observation: '' };
         return {
@@ -179,6 +201,7 @@ export const OperationsPage = () => {
           answerJson: ans.compliant ? 'CONFORM' : 'NON_CONFORM',
           compliant: ans.compliant,
           observation: ans.observation || '',
+          answeredAtDevice: new Date().toISOString(),
         };
       });
       const updated = await inspectionsApi.submit(id, { answers: answersPayload });
@@ -186,7 +209,43 @@ export const OperationsPage = () => {
       setSelectedInspection(updated);
       toast.success('Checklist enviado para revisão do supervisor!');
     } catch (err) {
-      toast.error('Erro ao submeter checklist: ' + err.message);
+      toast.error('Erro ao submeter checklist: ' + (err?.response?.data?.message || err.message));
+    } finally {
+      setIsReviewing(false);
+    }
+  };
+
+  const handleBeginReview = async (id) => {
+    try {
+      setIsReviewing(true);
+      const updated = await reviewsApi.beginReview(id);
+      if (updated) {
+        setSelectedInspection((prev) => ({ ...prev, ...updated, status: 'UNDER_REVIEW' }));
+        setInspections((prev) => prev.map((item) => (item.id === id ? { ...item, status: 'UNDER_REVIEW' } : item)));
+        toast.info('Revisão técnica iniciada.');
+      }
+    } catch (err) {
+      toast.error('Erro ao iniciar revisão: ' + (err?.response?.data?.message || err.message));
+    } finally {
+      setIsReviewing(false);
+    }
+  };
+
+  const handleCancelInspection = async (id) => {
+    if (!cancelReason || !cancelReason.trim()) {
+      toast.error('A justificativa é obrigatória para cancelar uma inspeção (RN-029).');
+      return;
+    }
+    try {
+      setIsReviewing(true);
+      const updated = await inspectionsApi.cancel(id, cancelReason.trim());
+      setInspections((prev) => prev.map((item) => (item.id === id ? updated : item)));
+      setSelectedInspection(updated);
+      setShowCancelBox(false);
+      setCancelReason('');
+      toast.success('Inspeção cancelada com registro de auditoria.');
+    } catch (err) {
+      toast.error('Erro ao cancelar inspeção: ' + (err?.response?.data?.message || err.message));
     } finally {
       setIsReviewing(false);
     }
@@ -898,7 +957,20 @@ export const OperationsPage = () => {
 
             {(selectedInspection.status === 'SUBMITTED' || selectedInspection.status === 'UNDER_REVIEW') && (
               <div style={{ marginTop: '1rem', borderTop: '1px solid #dfe7f1', paddingTop: '1rem' }}>
-                <h4 style={{ margin: '0 0 0.5rem 0', color: '#d79b14' }}>Avaliação de Auditoria (Exclusivo Supervisor)</h4>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <h4 style={{ margin: 0, color: '#d79b14' }}>Avaliação de Auditoria (Exclusivo Supervisor)</h4>
+                  {selectedInspection.status === 'SUBMITTED' && (
+                    <button
+                      type="button"
+                      disabled={isReviewing}
+                      onClick={() => handleBeginReview(selectedInspection.id)}
+                      className="toolbar-button"
+                      style={{ padding: '0.25rem 0.65rem', fontSize: '0.75rem' }}
+                    >
+                      Iniciar Revisão
+                    </button>
+                  )}
+                </div>
                 <p style={{ fontSize: '0.85rem', color: '#627087', marginBottom: '0.75rem' }}>
                   A inspeção foi finalizada pelo técnico em campo e aguarda a avaliação do supervisor. Ao aprovar, o equipamento fica Ativo; ao reprovar, entra em Manutenção e exige justificativa.
                 </p>
@@ -967,6 +1039,55 @@ export const OperationsPage = () => {
                 </div>
               </div>
             )}
+
+            {/* Cancelamento motivado para inspeções ainda não aprovadas nem canceladas (RN-029 / RN-030) */}
+            {selectedInspection.status !== 'APPROVED' &&
+              selectedInspection.status !== 'CANCELED' &&
+              selectedInspection.status !== 'CANCELLED' && (
+                <div style={{ borderTop: '1px solid #dfe7f1', paddingTop: '0.9rem' }}>
+                  {!showCancelBox ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowCancelBox(true)}
+                      className="toolbar-button"
+                      style={{ width: '100%', justifyContent: 'center', color: '#d94b4b', borderColor: 'rgba(217, 75, 75, 0.35)' }}
+                    >
+                      Cancelar Inspeção (Requer Motivo)
+                    </button>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', backgroundColor: '#fff5f5', padding: '0.75rem', borderRadius: '6px', border: '1px solid rgba(217,75,75,0.3)' }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#d94b4b' }}>
+                        Motivo do Cancelamento (Obrigatório — RN-029):
+                      </label>
+                      <input
+                        type="text"
+                        value={cancelReason}
+                        onChange={(e) => setCancelReason(e.target.value)}
+                        placeholder="Descreva a justificativa técnica..."
+                        style={{ padding: '0.5rem', borderRadius: '5px', border: '1px solid #fca5a5', backgroundColor: '#fff', color: '#1d2736', fontSize: '0.85rem' }}
+                      />
+                      <div style={{ display: 'flex', gap: '0.5rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => { setShowCancelBox(false); setCancelReason(''); }}
+                          className="toolbar-button"
+                          style={{ flex: 1, justifyContent: 'center' }}
+                        >
+                          Voltar
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isReviewing}
+                          onClick={() => handleCancelInspection(selectedInspection.id)}
+                          style={{ flex: 1, padding: '0.5rem', backgroundColor: '#d94b4b', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 600, cursor: 'pointer' }}
+                        >
+                          Confirmar Cancelamento
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
             {/* Linha do Tempo e Trilha de Auditoria (Task #51 e RN-086) */}
             <div style={{ marginTop: '1.25rem', borderTop: '1px solid #dfe7f1', paddingTop: '1.25rem' }}>
