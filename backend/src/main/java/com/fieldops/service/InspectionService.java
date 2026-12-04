@@ -38,6 +38,7 @@ public class InspectionService {
     private final NonConformityRepository nonConformityRepository;
     private final InspectionReviewRepository reviewRepository;
     private final AuditEventRepository auditEventRepository;
+    private final EvidenceRepository evidenceRepository;
 
     @Transactional(readOnly = true)
     public List<AuditEventResponseDTO> getInspectionHistory(UUID inspectionId) {
@@ -316,21 +317,55 @@ public class InspectionService {
 
     @Transactional
     public InspectionResponseDTO start(UUID inspectionId, OffsetDateTime deviceTime) {
+        return startWithValidation(inspectionId, deviceTime, null, null, null);
+    }
+
+    @Transactional
+    public InspectionResponseDTO startWithValidation(
+            UUID inspectionId,
+            OffsetDateTime deviceTime,
+            String qrCode,
+            String latitude,
+            String longitude) {
         Inspection inspection = inspectionRepository.findById(inspectionId)
                 .orElseThrow(() -> new ResourceNotFoundException("INSPECTION_NOT_FOUND", "Inspeção não encontrada."));
 
-        if (inspection.getStatus() == InspectionStatus.CANCELED) {
-            throw new BusinessException("INVALID_STATE", "Inspeção cancelada não pode ser iniciada.");
+        if (inspection.getStatus() == InspectionStatus.CANCELED || inspection.getStatus() == InspectionStatus.APPROVED) {
+            throw new BusinessException("INVALID_STATE", "Inspeção cancelada ou já aprovada não pode ser iniciada (RN-032 / RN-082).");
+        }
+
+        // RN-025 & RN-064: Validação de QR Code quando informado no check-in
+        if (qrCode != null && !qrCode.isBlank() && inspection.getEquipment() != null && inspection.getEquipment().getQrCode() != null) {
+            String expectedQr = inspection.getEquipment().getQrCode().trim();
+            if (!expectedQr.equalsIgnoreCase(qrCode.trim())) {
+                throw new BusinessException(
+                        "QR_CODE_MISMATCH",
+                        "O QR Code lido (" + qrCode + ") diverge do equipamento agendado (" + expectedQr + ") (RN-025 / RN-064)."
+                );
+            }
         }
 
         inspection.setStatus(InspectionStatus.IN_PROGRESS);
         inspection.setStartedAtServer(OffsetDateTime.now());
         if (deviceTime != null) {
             inspection.setStartedAtDevice(deviceTime);
+        } else if (inspection.getStartedAtDevice() == null) {
+            inspection.setStartedAtDevice(OffsetDateTime.now());
         }
 
         Inspection updated = inspectionRepository.save(inspection);
-        recordAuditEvent(updated, updated.getTechnician(), "INSPECTION_STARTED", "{\"details\":\"Execução em campo iniciada\"}");
+        String gpsInfo = (latitude != null && longitude != null)
+                ? String.format(",\"latitude\":\"%s\",\"longitude\":\"%s\"", latitude.replace("\"", ""), longitude.replace("\"", ""))
+                : "";
+        String qrInfo = (qrCode != null && !qrCode.isBlank())
+                ? String.format(",\"qrCode\":\"%s\"", qrCode.replace("\"", ""))
+                : "";
+        recordAuditEvent(
+                updated,
+                updated.getTechnician(),
+                "INSPECTION_STARTED",
+                "{\"details\":\"Execução em campo iniciada\"" + qrInfo + gpsInfo + "}"
+        );
         return getById(updated.getId());
     }
 
@@ -345,6 +380,10 @@ public class InspectionService {
             String signatureUrl) {
         Inspection inspection = inspectionRepository.findById(inspectionId)
                 .orElseThrow(() -> new ResourceNotFoundException("INSPECTION_NOT_FOUND", "Inspeção não encontrada."));
+
+        if (inspection.getStatus() == InspectionStatus.APPROVED || inspection.getStatus() == InspectionStatus.CANCELED) {
+            throw new BusinessException("INSPECTION_LOCKED", "Inspeção aprovada ou cancelada está protegida contra alterações (RN-082 / RN-089).");
+        }
 
         InspectionItemSnapshot item = null;
         if (questionId != null) {
@@ -386,14 +425,39 @@ public class InspectionService {
             resp.setConformity(ConformityStatus.CONFORMING);
         }
 
-        String safePhoto = photoUrl != null ? photoUrl.replace("\"", "\\\"") : "";
-        String safeSig = signatureUrl != null ? signatureUrl.replace("\"", "\\\"") : "";
-        resp.setValueJson(String.format("{\"photoUrl\":\"%s\",\"signatureUrl\":\"%s\"}", safePhoto, safeSig));
+        java.util.Map<String, String> metaMap = new java.util.HashMap<>();
+        metaMap.put("photoUrl", photoUrl != null ? photoUrl : "");
+        metaMap.put("signatureUrl", signatureUrl != null ? signatureUrl : "");
+        try {
+            resp.setValueJson(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(metaMap));
+        } catch (Exception e) {
+            resp.setValueJson("{}");
+        }
+
+
         resp.setAnsweredBy(actor);
         resp.setAnsweredAtDevice(OffsetDateTime.now());
         resp.setServerReceivedAt(OffsetDateTime.now());
 
         InspectionResponse savedResp = responseRepository.save(resp);
+
+        // RN-045: Persistir metadados da evidência fotográfica quando vinculada à resposta
+        if (photoUrl != null && !photoUrl.isBlank()) {
+            Evidence evidence = Evidence.builder()
+                    .inspection(inspection)
+                    .response(savedResp)
+                    .type("PHOTO")
+                    .storageKey(photoUrl.length() > 240 ? photoUrl.substring(0, 240) : photoUrl)
+                    .originalFileName("evidence-" + (targetItem.getItemCode() != null ? targetItem.getItemCode() : "item") + ".jpg")
+                    .mimeType("image/jpeg")
+                    .description(observation)
+                    .capturedAtDevice(OffsetDateTime.now())
+                    .serverReceivedAt(OffsetDateTime.now())
+                    .uploadedAt(OffsetDateTime.now())
+                    .createdBy(actor)
+                    .build();
+            evidenceRepository.save(evidence);
+        }
 
         if (resp.getConformity() == ConformityStatus.NON_CONFORMING) {
             boolean exists = nonConformityRepository.findByInspectionIdOrderByCreatedAtDesc(inspectionId).stream()
@@ -421,6 +485,10 @@ public class InspectionService {
     public InspectionResponseDTO completeMobileInspection(UUID inspectionId, UUID userId, String observation) {
         Inspection inspection = inspectionRepository.findById(inspectionId)
                 .orElseThrow(() -> new ResourceNotFoundException("INSPECTION_NOT_FOUND", "Inspeção não encontrada."));
+
+        if (inspection.getStatus() == InspectionStatus.APPROVED || inspection.getStatus() == InspectionStatus.CANCELED) {
+            throw new BusinessException("INSPECTION_LOCKED", "Inspeção aprovada ou cancelada não pode ser concluída novamente (RN-082 / RN-089).");
+        }
 
         User actor = (userId != null ? userRepository.findById(userId).orElse(null) : null);
         if (actor == null) {
@@ -455,8 +523,9 @@ public class InspectionService {
         // Grava as respostas
         if (dto.getAnswers() != null) {
             for (SubmitResponsesDTO.ItemAnswerDTO ans : dto.getAnswers()) {
-                InspectionItemSnapshot item = snapshotRepository.findById(ans.getInspectionItemId())
-                        .orElseThrow(() -> new ResourceNotFoundException("ITEM_NOT_FOUND", "Item da inspeção não encontrado: " + ans.getInspectionItemId()));
+                UUID itemId = ans.getEffectiveItemId();
+                InspectionItemSnapshot item = snapshotRepository.findById(itemId)
+                        .orElseThrow(() -> new ResourceNotFoundException("ITEM_NOT_FOUND", "Item da inspeção não encontrado: " + itemId));
 
                 InspectionResponse resp = responseRepository.findByInspectionItemId(item.getId())
                         .orElseGet(() -> InspectionResponse.builder()
@@ -464,19 +533,31 @@ public class InspectionService {
                                 .inspectionItem(item)
                                 .build());
 
-                resp.setValueText(ans.getValueText());
+                Boolean boolVal = ans.getValueBoolean() != null ? ans.getValueBoolean() : ans.getCompliant();
+                String textVal = ans.getValueText();
+                if (textVal == null && boolVal != null) {
+                    textVal = boolVal ? "Sim" : "Não";
+                }
+                resp.setValueText(textVal);
                 resp.setValueNumber(ans.getValueNumber());
-                resp.setValueBoolean(ans.getValueBoolean());
+                resp.setValueBoolean(boolVal);
                 resp.setValueDate(ans.getValueDate());
-                resp.setValueJson(ans.getValueJson() != null ? ans.getValueJson() : "{}");
+                String jsonVal = ans.getValueJson() != null ? ans.getValueJson() : (ans.getAnswerJson() != null ? "{\"answer\":\"" + ans.getAnswerJson() + "\"}" : "{}");
+                resp.setValueJson(jsonVal);
                 resp.setObservation(ans.getObservation());
 
                 ConformityStatus cStatus = ConformityStatus.NOT_APPLICABLE;
                 if (ans.getConformity() != null) {
-                    try {
-                        cStatus = ConformityStatus.valueOf(ans.getConformity().toUpperCase());
-                    } catch (Exception ignored) {
+                    String rawConf = ans.getConformity().toUpperCase();
+                    if ("CONFORM".equals(rawConf) || "CONFORMING".equals(rawConf)) {
+                        cStatus = ConformityStatus.CONFORMING;
+                    } else if ("NON_CONFORM".equals(rawConf) || "NON_CONFORMING".equals(rawConf)) {
+                        cStatus = ConformityStatus.NON_CONFORMING;
                     }
+                } else if (boolVal != null) {
+                    cStatus = boolVal ? ConformityStatus.CONFORMING : ConformityStatus.NON_CONFORMING;
+                } else if (ans.getAnswerJson() != null) {
+                    cStatus = "NON_CONFORM".equalsIgnoreCase(ans.getAnswerJson()) ? ConformityStatus.NON_CONFORMING : ConformityStatus.CONFORMING;
                 }
                 resp.setConformity(cStatus);
                 resp.setAnsweredBy(effectiveTech);
@@ -487,19 +568,23 @@ public class InspectionService {
 
                 // Se houver não conformidade declarada, gera registro automático
                 if (cStatus == ConformityStatus.NON_CONFORMING) {
-                    NonConformity nc = NonConformity.builder()
-                            .inspection(inspection)
-                            .inspectionItem(item)
-                            .response(savedResp)
-                            .title("Não conformidade: " + item.getItemTitle())
-                            .description(ans.getObservation() != null ? ans.getObservation() : "Item identificado como não conforme em campo.")
-                            .severity(NonConformitySeverity.HIGH)
-                            .status(NonConformityStatus.OPEN)
-                            .createdBy(effectiveTech)
-                            .createdAtDevice(ans.getAnsweredAtDevice())
-                            .build();
+                    boolean ncExists = nonConformityRepository.findByInspectionIdOrderByCreatedAtDesc(inspectionId).stream()
+                            .anyMatch(nc -> nc.getInspectionItem() != null && nc.getInspectionItem().getId().equals(item.getId()));
+                    if (!ncExists) {
+                        NonConformity nc = NonConformity.builder()
+                                .inspection(inspection)
+                                .inspectionItem(item)
+                                .response(savedResp)
+                                .title("Não conformidade: " + item.getItemTitle())
+                                .description(ans.getObservation() != null && !ans.getObservation().isBlank() ? ans.getObservation() : "Item identificado como não conforme em campo.")
+                                .severity(NonConformitySeverity.HIGH)
+                                .status(NonConformityStatus.OPEN)
+                                .createdBy(effectiveTech)
+                                .createdAtDevice(ans.getAnsweredAtDevice() != null ? ans.getAnsweredAtDevice() : OffsetDateTime.now())
+                                .build();
 
-                    nonConformityRepository.save(nc);
+                        nonConformityRepository.save(nc);
+                    }
                 }
             }
         }
@@ -519,8 +604,12 @@ public class InspectionService {
         Inspection inspection = inspectionRepository.findById(inspectionId)
                 .orElseThrow(() -> new ResourceNotFoundException("INSPECTION_NOT_FOUND", "Inspeção não encontrada."));
 
+        if (inspection.getStatus() == InspectionStatus.APPROVED) {
+            throw new BusinessException("CANNOT_CANCEL_APPROVED", "Uma inspeção aprovada não pode ser cancelada pelo fluxo comum (RN-030 / RN-082).");
+        }
+
         if (reason == null || reason.isBlank()) {
-            throw new BusinessException("REASON_REQUIRED", "O motivo do cancelamento é obrigatório.");
+            throw new BusinessException("REASON_REQUIRED", "O motivo do cancelamento é obrigatório (RN-029).");
         }
 
         User actor = user != null ? user : inspection.getSupervisor();
